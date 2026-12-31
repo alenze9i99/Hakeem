@@ -47,7 +47,7 @@ struct SearchView: View {
             }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "ابحث عن آية أو كلمة")
-        .onChange(of: query) { _, newValue in
+        .onChange(of: query) { newValue in
             results = store.searchAyahs(query: newValue)
         }
     }
