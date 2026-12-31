@@ -17,16 +17,21 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             SKIP_INSTALL=NO
-      - name: Package unsigned IPA
+      - name: Ad-hoc sign and package IPA
         script: |
           rm -rf build/Payload Hakeem.zip
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Hakeem.app build/Payload/
           chmod +x build/Payload/Hakeem.app/Hakeem
+          codesign --force --deep --sign - build/Payload/Hakeem.app
+          echo "=== INFO.PLIST ==="
+          plutil -p build/Payload/Hakeem.app/Info.plist
+          echo "=== BINARY CHECK ==="
+          file build/Payload/Hakeem.app/Hakeem
           cd build
           zip -qry ../Hakeem.zip Payload -x "*.DS_Store"
           echo "=== IPA CONTENTS ==="
-          unzip -l ../Hakeem.zip | head -25
+          unzip -l ../Hakeem.zip
           ls -lh ../Hakeem.zip
     artifacts:
       - Hakeem.zip
