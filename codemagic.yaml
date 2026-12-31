@@ -20,5 +20,6 @@ workflows:
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/*.app Payload/
           zip -r Hakeem.ipa Payload
+          zip -0 Hakeem.ipa.zip Hakeem.ipa
     artifacts:
-      - Hakeem.ipa
+      - Hakeem.ipa.zip
