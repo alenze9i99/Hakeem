@@ -44,6 +44,13 @@ struct MainTabView: View {
             }
 
             NavigationStack {
+                KhatmahView()
+            }
+            .tabItem {
+                Label("ختمة", systemImage: "checkmark.seal")
+            }
+
+            NavigationStack {
                 SearchView()
             }
             .tabItem {
@@ -704,6 +711,431 @@ struct PrayerTimesView: View {
                 .background(isNext ? Color("AccentGold").opacity(0.10) : Color.clear)
 
                 if index < manager.items.count - 1 {
+                    Divider()
+                        .padding(.horizontal)
+                }
+            }
+        }
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+}
+// MARK: - Khatmah Planner
+
+struct KhatmahDay: Identifiable, Codable {
+    let dayNumber: Int
+    let surahNumbers: [Int]
+    var id: Int { dayNumber }
+}
+
+final class KhatmahManager: ObservableObject {
+    @Published var targetDays: Int = 30
+    @Published var completedDays: Set<Int> = []
+    @Published var schedule: [KhatmahDay] = []
+    @Published var startDate: Date = Date()
+
+    private let daysKey = "hakeem.khatmah.targetDays"
+    private let completedKey = "hakeem.khatmah.completedDays"
+    private let startKey = "hakeem.khatmah.startDate"
+
+    static let presets: [Int] = [7, 15, 20, 30, 45, 60]
+
+    init() {
+        let savedDays = UserDefaults.standard.integer(forKey: daysKey)
+        if savedDays >= 1 && savedDays <= 114 {
+            targetDays = savedDays
+        }
+        if let savedCompleted = UserDefaults.standard.array(forKey: completedKey) as? [Int] {
+            completedDays = Set(savedCompleted)
+        }
+        if let savedStart = UserDefaults.standard.object(forKey: startKey) as? Date {
+            startDate = savedStart
+        }
+    }
+
+    func buildSchedule(from surahs: [Surah]) {
+        guard !surahs.isEmpty else { return }
+        let ordered = surahs.sorted { $0.number < $1.number }
+        let clampedDays = max(1, min(targetDays, ordered.count))
+        let totalWeight = ordered.reduce(0) { $0 + max(1, $1.ayahs.count) }
+
+        var result: [KhatmahDay] = []
+        var currentIndex = 0
+        var accumulatedWeight = 0
+
+        for day in 1...clampedDays {
+            let remainingDays = clampedDays - day
+            let remainingSurahs = ordered.count - currentIndex
+            if remainingSurahs <= 0 { break }
+
+            let targetAccumulated = (totalWeight * day) / clampedDays
+            var daySurahs: [Int] = []
+
+            while currentIndex < ordered.count {
+                let mustLeave = remainingDays
+                let leftAfterTaking = (ordered.count - currentIndex) - 1
+                let surah = ordered[currentIndex]
+                let weight = max(1, surah.ayahs.count)
+
+                daySurahs.append(surah.number)
+                accumulatedWeight += weight
+                currentIndex += 1
+
+                if remainingDays == 0 {
+                    continue
+                }
+                if leftAfterTaking < mustLeave {
+                    break
+                }
+                if accumulatedWeight >= targetAccumulated {
+                    break
+                }
+            }
+
+            if !daySurahs.isEmpty {
+                result.append(KhatmahDay(dayNumber: day, surahNumbers: daySurahs))
+            }
+        }
+
+        schedule = result
+    }
+
+    func setDuration(_ days: Int, surahs: [Surah], resetProgress: Bool) {
+        let clamped = max(1, min(days, max(1, surahs.count)))
+        targetDays = clamped
+        UserDefaults.standard.set(clamped, forKey: daysKey)
+        if resetProgress {
+            completedDays = []
+            startDate = Date()
+            UserDefaults.standard.set([Int](), forKey: completedKey)
+            UserDefaults.standard.set(startDate, forKey: startKey)
+        }
+        buildSchedule(from: surahs)
+    }
+
+    func toggleDay(_ dayNumber: Int) {
+        if completedDays.contains(dayNumber) {
+            completedDays.remove(dayNumber)
+        } else {
+            completedDays.insert(dayNumber)
+        }
+        UserDefaults.standard.set(Array(completedDays), forKey: completedKey)
+    }
+
+    func resetAll() {
+        completedDays = []
+        startDate = Date()
+        UserDefaults.standard.set([Int](), forKey: completedKey)
+        UserDefaults.standard.set(startDate, forKey: startKey)
+    }
+
+    var progress: Double {
+        guard !schedule.isEmpty else { return 0 }
+        let done = schedule.filter { completedDays.contains($0.dayNumber) }.count
+        return Double(done) / Double(schedule.count)
+    }
+
+    var completedSurahsCount: Int {
+        schedule
+            .filter { completedDays.contains($0.dayNumber) }
+            .reduce(0) { $0 + $1.surahNumbers.count }
+    }
+
+    var nextDay: KhatmahDay? {
+        schedule.first { !completedDays.contains($0.dayNumber) }
+    }
+}
+struct KhatmahView: View {
+    @EnvironmentObject private var store: QuranStore
+    @StateObject private var manager = KhatmahManager()
+    @State private var customDays: Int = 30
+    @State private var showDurationSheet = false
+    @State private var showResetConfirm = false
+
+    private var surahByNumber: [Int: Surah] {
+        Dictionary(uniqueKeysWithValues: store.surahs.map { ($0.number, $0) })
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                progressCard
+
+                if let today = manager.nextDay {
+                    todayCard(day: today)
+                } else if !manager.schedule.isEmpty {
+                    completedBannerCard
+                }
+
+                durationQuickCard
+
+                if store.isLoading {
+                    ProgressView("جاري تحميل السور...")
+                        .padding(.vertical, 24)
+                } else {
+                    scheduleListCard
+                }
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("ختمة")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        customDays = manager.targetDays
+                        showDurationSheet = true
+                    } label: {
+                        Label("تحديد مدة مخصصة", systemImage: "calendar.badge.plus")
+                    }
+                    Button(role: .destructive) {
+                        showResetConfirm = true
+                    } label: {
+                        Label("بدء ختمة جديدة", systemImage: "arrow.counterclockwise")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .onAppear {
+            if manager.schedule.isEmpty && !store.surahs.isEmpty {
+                manager.buildSchedule(from: store.surahs)
+            }
+            customDays = manager.targetDays
+        }
+        .onChange(of: store.surahs.count) { _ in
+            if manager.schedule.isEmpty && !store.surahs.isEmpty {
+                manager.buildSchedule(from: store.surahs)
+            }
+        }
+        .alert("بدء ختمة جديدة؟", isPresented: $showResetConfirm) {
+            Button("إلغاء", role: .cancel) {}
+            Button("نعم، ابدأ من جديد", role: .destructive) {
+                manager.resetAll()
+            }
+        } message: {
+            Text("سيتم تصفير علامات الأيام المنجزة والبدء من اليوم الأول.")
+        }
+        .sheet(isPresented: $showDurationSheet) {
+            NavigationStack {
+                Form {
+                    Section(header: Text("اختر عدد أيام الختمة")) {
+                        Stepper(value: $customDays, in: 3...114) {
+                            Text("\(customDays) يوم")
+                                .font(.headline)
+                        }
+                        Text("سيتم توزيع السور الـ 114 تلقائياً بالتوازن حسب عدد الآيات لتكون القراءة اليومية مريحة.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .navigationTitle("مدة الختمة")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("إلغاء") { showDurationSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("تطبيق") {
+                            manager.setDuration(customDays, surahs: store.surahs, resetProgress: false)
+                            showDurationSheet = false
+                        }
+                    }
+                }
+            }
+            .environment(\.layoutDirection, .rightToLeft)
+            .presentationDetents([.medium])
+        }
+    }
+    private var progressCard: some View {
+        let doneDays = manager.schedule.filter { manager.completedDays.contains($0.dayNumber) }.count
+        let percent = Int((manager.progress * 100).rounded())
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("تقدّم الختمة")
+                    .font(.headline)
+                Spacer()
+                Text("\(percent)%")
+                    .font(.title3.weight(.bold))
+                    .foregroundColor(Color("AccentGold"))
+            }
+
+            ProgressView(value: manager.progress)
+                .tint(Color("AccentGold"))
+
+            HStack {
+                Label("\(doneDays) من \(manager.schedule.count) يوم", systemImage: "calendar")
+                Spacer()
+                Label("\(manager.completedSurahsCount) من 114 سورة", systemImage: "book.closed")
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private func todayCard(day: KhatmahDay) -> some View {
+        let names = day.surahNumbers.compactMap { surahByNumber[$0]?.name }
+        let ayahCount = day.surahNumbers.reduce(0) { $0 + (surahByNumber[$1]?.ayahs.count ?? 0) }
+        let estMinutes = max(3, ayahCount / 10)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("وردك التالي — اليوم \(day.dayNumber)")
+                    .font(.headline)
+                    .foregroundColor(Color("AccentGold"))
+                Spacer()
+                Text("~\(estMinutes) دقيقة")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Text(names.joined(separator: " • "))
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.primary)
+
+            Button {
+                manager.toggleDay(day.dayNumber)
+            } label: {
+                Label("تمّت قراءة اليوم \(day.dayNumber)", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color("AccentGold"))
+                    .foregroundColor(.white)
+                    .cornerRadius(12)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var completedBannerCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "star.circle.fill")
+                .font(.largeTitle)
+                .foregroundColor(Color("AccentGold"))
+            Text("مبارك! أتممت الختمة كاملة")
+                .font(.headline)
+            Text("تقبّل الله منك صالح الأعمال.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Button("بدء ختمة جديدة") {
+                manager.resetAll()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(Color("AccentGold"))
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var durationQuickCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("مدة الختمة المطلوبة")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(manager.targetDays) يوم")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(Color("AccentGold"))
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(KhatmahManager.presets, id: \.self) { days in
+                        let selected = (manager.targetDays == days)
+                        Button {
+                            manager.setDuration(days, surahs: store.surahs, resetProgress: false)
+                        } label: {
+                            Text(days == 30 ? "شهر (30)" : "\(days) يوم")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(selected ? Color("AccentGold") : Color(.tertiarySystemGroupedBackground))
+                                .foregroundColor(selected ? .white : .primary)
+                                .cornerRadius(10)
+                        }
+                    }
+                    Button {
+                        customDays = manager.targetDays
+                        showDurationSheet = true
+                    } label: {
+                        Text("مخصص")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(.tertiarySystemGroupedBackground))
+                            .foregroundColor(Color("AccentGold"))
+                            .cornerRadius(10)
+                    }
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var scheduleListCard: some View {
+        let nextId = manager.nextDay?.dayNumber
+
+        return VStack(spacing: 0) {
+            ForEach(Array(manager.schedule.enumerated()), id: \.element.id) { index, day in
+                let isDone = manager.completedDays.contains(day.dayNumber)
+                let isNext = (day.dayNumber == nextId)
+                let names = day.surahNumbers.compactMap { surahByNumber[$0]?.name }
+                let ayahCount = day.surahNumbers.reduce(0) { $0 + (surahByNumber[$1]?.ayahs.count ?? 0) }
+
+                Button {
+                    manager.toggleDay(day.dayNumber)
+                } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundColor(isDone ? Color("AccentGold") : .secondary)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("اليوم \(day.dayNumber)")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(isNext ? Color("AccentGold") : .primary)
+                                if isNext {
+                                    Text("التالي")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color("AccentGold").opacity(0.18))
+                                        .foregroundColor(Color("AccentGold"))
+                                        .cornerRadius(6)
+                                }
+                                Spacer()
+                                Text("\(day.surahNumbers.count) سورة • \(ayahCount) آية")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+
+                            Text(names.joined(separator: "، "))
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
+                    .background(isNext ? Color("AccentGold").opacity(0.08) : Color.clear)
+                }
+                .buttonStyle(.plain)
+
+                if index < manager.schedule.count - 1 {
                     Divider()
                         .padding(.horizontal)
                 }
