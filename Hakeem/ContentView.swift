@@ -2,6 +2,7 @@ import SwiftUI
 import CoreLocation
 import UserNotifications
 import Combine
+import AVFoundation
 
 struct RootView: View {
     @EnvironmentObject private var store: QuranStore
@@ -139,9 +140,11 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
     @Published var notificationsEnabled: Bool = false
     @Published var selectedCity: SaudiCity = SaudiCity.all[0]
     @Published var usingCurrentLocation = false
-
+    @Published var isPlayingAdhan = false
+    
     private let locationManager = CLLocationManager()
     private let geocoder = CLGeocoder()
+    private var audioPlayer: AVAudioPlayer?
     private let savedCityKey = "hakeem.prayer.cityId"
     private let notifEnabledKey = "hakeem.prayer.notificationsEnabled"
     private let prayerIds = ["fajr", "dhuhr", "asr", "maghrib", "isha"]
@@ -341,7 +344,11 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
             let content = UNMutableNotificationContent()
             content.title = "حان وقت صلاة \(item.name)"
             content.body = "حسب تقويم أم القرى — \(cityName)"
-            content.sound = .default
+            if Bundle.main.url(forResource: "adhan", withExtension: "caf") != nil {
+                content.sound = UNNotificationSound(named: UNNotificationSoundName("adhan.caf"))
+            } else {
+                content.sound = .default
+            }
 
             var components = DateComponents()
             components.hour = hour
@@ -398,6 +405,25 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
         let s = seconds % 60
         let formatted = String(format: "%02d:%02d:%02d", h, m, s)
         return (item, formatted)
+    }
+
+    func toggleTestAdhan() {
+        if isPlayingAdhan {
+            audioPlayer?.stop()
+            audioPlayer = nil
+            isPlayingAdhan = false
+            return
+        }
+        guard let url = Bundle.main.url(forResource: "adhan", withExtension: "caf") else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            audioPlayer = try AVAudioPlayer(contentsOf: url)
+            audioPlayer?.play()
+            isPlayingAdhan = true
+        } catch {
+            isPlayingAdhan = false
+        }
     }
 
     func formatArabic12Hour(_ time24: String) -> String {
@@ -636,6 +662,15 @@ struct PrayerTimesView: View {
                         .foregroundColor(Color("AccentGold"))
                 }
                 Spacer()
+            }
+            Divider()
+            Button {
+                manager.toggleTestAdhan()
+            } label: {
+                Label(manager.isPlayingAdhan ? "إيقاف صوت الأذان" : "تجربة صوت الأذان", systemImage: manager.isPlayingAdhan ? "stop.circle.fill" : "speaker.wave.2.fill")
+                    .font(.subheadline)
+                    .foregroundColor(Color("AccentGold"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding()
