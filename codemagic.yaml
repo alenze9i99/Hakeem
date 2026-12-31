@@ -6,20 +6,27 @@ workflows:
     scripts:
       - name: Build unsigned app
         script: |
-          xcodebuild build \
+          xcodebuild clean build \
             -project Hakeem.xcodeproj \
             -scheme Hakeem \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath build \
+            -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            SKIP_INSTALL=NO
       - name: Package unsigned IPA
         script: |
-          mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
-          zip -r Hakeem.ipa Payload
-          zip -0 Hakeem.ipa.zip Hakeem.ipa
+          rm -rf build/Payload Hakeem.zip
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Hakeem.app build/Payload/
+          chmod +x build/Payload/Hakeem.app/Hakeem
+          cd build
+          zip -qry ../Hakeem.zip Payload -x "*.DS_Store"
+          echo "=== IPA CONTENTS ==="
+          unzip -l ../Hakeem.zip | head -25
+          ls -lh ../Hakeem.zip
     artifacts:
-      - Hakeem.ipa.zip
+      - Hakeem.zip
