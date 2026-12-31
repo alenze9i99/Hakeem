@@ -1,0 +1,45 @@
+name: Build Hakeem Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Build Hakeem.app without signing
+        run: |
+          xcodebuild clean build \
+            -project Hakeem.xcodeproj \
+            -scheme Hakeem \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            SKIP_INSTALL=NO
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Hakeem.app build/Payload/
+          cd build
+          zip -qry ../Hakeem-unsigned.ipa Payload -x "*.DS_Store"
+          unzip -l ../Hakeem-unsigned.ipa | head -20
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hakeem-unsigned-ipa
+          path: Hakeem-unsigned.ipa
+          retention-days: 30
