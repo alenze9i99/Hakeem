@@ -1,4 +1,7 @@
 import SwiftUI
+import CoreLocation
+import UserNotifications
+import Combine
 
 struct RootView: View {
     @EnvironmentObject private var store: QuranStore
@@ -33,6 +36,13 @@ struct MainTabView: View {
             }
 
             NavigationStack {
+                PrayerTimesView()
+            }
+            .tabItem {
+                Label("مواقيت", systemImage: "moon.stars")
+            }
+
+            NavigationStack {
                 SearchView()
             }
             .tabItem {
@@ -54,5 +64,617 @@ struct MainTabView: View {
             }
         }
         .tint(Color("AccentGold"))
+    }
+}
+
+// MARK: - Saudi Prayer Times (Umm Al-Qura)
+
+struct SaudiCity: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let latitude: Double
+    let longitude: Double
+
+    static let all: [SaudiCity] = [
+        SaudiCity(id: "riyadh", name: "الرياض", latitude: 24.7136, longitude: 46.6753),
+        SaudiCity(id: "makkah", name: "مكة المكرمة", latitude: 21.3891, longitude: 39.8579),
+        SaudiCity(id: "madinah", name: "المدينة المنورة", latitude: 24.5247, longitude: 39.5692),
+        SaudiCity(id: "jeddah", name: "جدة", latitude: 21.4858, longitude: 39.1925),
+        SaudiCity(id: "dammam", name: "الدمام", latitude: 26.4207, longitude: 50.0888),
+        SaudiCity(id: "arar", name: "عرعر", latitude: 30.9753, longitude: 41.0381),
+        SaudiCity(id: "tabuk", name: "تبوك", latitude: 28.3835, longitude: 36.5662),
+        SaudiCity(id: "hail", name: "حائل", latitude: 27.5114, longitude: 41.7208),
+        SaudiCity(id: "qassim", name: "بريدة (القصيم)", latitude: 26.3592, longitude: 43.9818),
+        SaudiCity(id: "abha", name: "أبها", latitude: 18.2164, longitude: 42.5053),
+        SaudiCity(id: "jazan", name: "جازان", latitude: 16.8892, longitude: 42.5511),
+        SaudiCity(id: "najran", name: "نجران", latitude: 17.5656, longitude: 44.2289)
+    ]
+}
+
+struct PrayerTimeItem: Identifiable {
+    let id: String
+    let name: String
+    let time24: String
+    let icon: String
+    let isObligatory: Bool
+}
+
+private struct AlAdhanResponse: Decodable {
+    struct DataPayload: Decodable {
+        struct Timings: Decodable {
+            let Fajr: String
+            let Sunrise: String
+            let Dhuhr: String
+            let Asr: String
+            let Maghrib: String
+            let Isha: String
+        }
+        struct DateInfo: Decodable {
+            struct Hijri: Decodable {
+                struct Month: Decodable {
+                    let ar: String
+                }
+                let day: String
+                let month: Month
+                let year: String
+            }
+            let readable: String
+            let hijri: Hijri
+        }
+        let timings: Timings
+        let date: DateInfo
+    }
+    let data: DataPayload
+}
+
+final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var items: [PrayerTimeItem] = []
+    @Published var cityName: String = "الرياض"
+    @Published var hijriDate: String = ""
+    @Published var gregorianDate: String = ""
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+    @Published var locationStatus: CLAuthorizationStatus = .notDetermined
+    @Published var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @Published var notificationsEnabled: Bool = false
+    @Published var selectedCity: SaudiCity = SaudiCity.all[0]
+    @Published var usingCurrentLocation = false
+
+    private let locationManager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private let savedCityKey = "hakeem.prayer.cityId"
+    private let notifEnabledKey = "hakeem.prayer.notificationsEnabled"
+    private let prayerIds = ["fajr", "dhuhr", "asr", "maghrib", "isha"]
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
+        locationStatus = locationManager.authorizationStatus
+
+        if let savedId = UserDefaults.standard.string(forKey: savedCityKey),
+           let city = SaudiCity.all.first(where: { $0.id == savedId }) {
+            selectedCity = city
+            cityName = city.name
+        }
+
+        if UserDefaults.standard.object(forKey: notifEnabledKey) != nil {
+            notificationsEnabled = UserDefaults.standard.bool(forKey: notifEnabledKey)
+        }
+
+        refreshStatuses()
+    }
+
+    var needsInitialPermissions: Bool {
+        locationStatus == .notDetermined || notificationStatus == .notDetermined
+    }
+
+    func refreshStatuses() {
+        locationStatus = locationManager.authorizationStatus
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.notificationStatus = settings.authorizationStatus
+                if settings.authorizationStatus == .authorized &&
+                    UserDefaults.standard.object(forKey: self.notifEnabledKey) == nil {
+                    self.notificationsEnabled = true
+                    UserDefaults.standard.set(true, forKey: self.notifEnabledKey)
+                }
+            }
+        }
+    }
+
+    func requestPermissionsAndLoad() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.notificationStatus = granted ? .authorized : .denied
+                self.notificationsEnabled = granted
+                UserDefaults.standard.set(granted, forKey: self.notifEnabledKey)
+                if granted {
+                    self.scheduleNotifications()
+                }
+            }
+        }
+
+        let status = locationManager.authorizationStatus
+        locationStatus = status
+        if status == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+        } else if status == .authorizedWhenInUse || status == .authorizedAlways {
+            isLoading = true
+            locationManager.requestLocation()
+        } else {
+            fetchTimes(latitude: selectedCity.latitude, longitude: selectedCity.longitude)
+        }
+    }
+
+    func loadInitialTimes() {
+        let status = locationManager.authorizationStatus
+        locationStatus = status
+        if status == .authorizedWhenInUse || status == .authorizedAlways {
+            locationManager.requestLocation()
+        } else {
+            fetchTimes(latitude: selectedCity.latitude, longitude: selectedCity.longitude)
+        }
+    }
+
+    func selectCity(_ city: SaudiCity) {
+        usingCurrentLocation = false
+        selectedCity = city
+        cityName = city.name
+        UserDefaults.standard.set(city.id, forKey: savedCityKey)
+        fetchTimes(latitude: city.latitude, longitude: city.longitude)
+    }
+
+    func useCurrentLocation() {
+        let status = locationManager.authorizationStatus
+        locationStatus = status
+        if status == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+        } else if status == .authorizedWhenInUse || status == .authorizedAlways {
+            isLoading = true
+            locationManager.requestLocation()
+        }
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool) {
+        notificationsEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: notifEnabledKey)
+
+        if enabled {
+            if notificationStatus == .notDetermined {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.notificationStatus = granted ? .authorized : .denied
+                        self.notificationsEnabled = granted
+                        UserDefaults.standard.set(granted, forKey: self.notifEnabledKey)
+                        if granted {
+                            self.scheduleNotifications()
+                        }
+                    }
+                }
+            } else if notificationStatus == .authorized {
+                scheduleNotifications()
+            }
+        } else {
+            let ids = prayerIds.map { "hakeem.prayer.\($0)" }
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        }
+    }
+
+    private func cleanTime(_ raw: String) -> String {
+        raw.components(separatedBy: " ").first ?? raw
+    }
+
+    func fetchTimes(latitude: Double, longitude: Double) {
+        let timestamp = Int(Date().timeIntervalSince1970)
+        // method=4: Umm Al-Qura University, Makkah (Official Saudi Arabia method)
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.aladhan.com"
+        components.path = "/v1/timings/\(timestamp)"
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(latitude)),
+            URLQueryItem(name: "longitude", value: String(longitude)),
+            URLQueryItem(name: "method", value: "4")
+        ]
+        guard let url = components.url else { return }
+
+        DispatchQueue.main.async {
+            self.isLoading = true
+            self.errorMessage = nil
+        }
+
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isLoading = false
+
+                if let error = error {
+                    self.errorMessage = "تعذّر تحديث المواقيت حالياً. تأكد من الاتصال بالإنترنت."
+                    print("Prayer fetch error: \(error.localizedDescription)")
+                    return
+                }
+
+                guard let data = data,
+                      let decoded = try? JSONDecoder().decode(AlAdhanResponse.self, from: data) else {
+                    self.errorMessage = "تعذّر قراءة بيانات مواقيت الصلاة."
+                    return
+                }
+
+                let t = decoded.data.timings
+                self.items = [
+                    PrayerTimeItem(id: "fajr", name: "الفجر", time24: self.cleanTime(t.Fajr), icon: "sunrise", isObligatory: true),
+                    PrayerTimeItem(id: "sunrise", name: "الشروق", time24: self.cleanTime(t.Sunrise), icon: "sun.horizon", isObligatory: false),
+                    PrayerTimeItem(id: "dhuhr", name: "الظهر", time24: self.cleanTime(t.Dhuhr), icon: "sun.max", isObligatory: true),
+                    PrayerTimeItem(id: "asr", name: "العصر", time24: self.cleanTime(t.Asr), icon: "sun.min", isObligatory: true),
+                    PrayerTimeItem(id: "maghrib", name: "المغرب", time24: self.cleanTime(t.Maghrib), icon: "sunset", isObligatory: true),
+                    PrayerTimeItem(id: "isha", name: "العشاء", time24: self.cleanTime(t.Isha), icon: "moon.stars", isObligatory: true)
+                ]
+
+                let h = decoded.data.date.hijri
+                self.hijriDate = "\(h.day) \(h.month.ar) \(h.year) هـ"
+                self.gregorianDate = decoded.data.date.readable
+
+                if self.notificationsEnabled && self.notificationStatus == .authorized {
+                    self.scheduleNotifications()
+                }
+            }
+        }.resume()
+    }
+
+    func scheduleNotifications() {
+        let center = UNUserNotificationCenter.current()
+        let ids = prayerIds.map { "hakeem.prayer.\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+
+        guard notificationsEnabled && notificationStatus == .authorized else { return }
+
+        for item in items where item.isObligatory {
+            let parts = item.time24.split(separator: ":")
+            guard parts.count == 2,
+                  let hour = Int(parts[0]),
+                  let minute = Int(parts[1]) else { continue }
+
+            let content = UNMutableNotificationContent()
+            content.title = "حان وقت صلاة \(item.name)"
+            content.body = "حسب تقويم أم القرى — \(cityName)"
+            content.sound = .default
+
+            var components = DateComponents()
+            components.hour = hour
+            components.minute = minute
+
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+            let request = UNNotificationRequest(
+                identifier: "hakeem.prayer.\(item.id)",
+                content: content,
+                trigger: trigger
+            )
+            center.add(request)
+        }
+    }
+
+    func nextPrayer(now: Date) -> (item: PrayerTimeItem, remaining: String)? {
+        let obligatory = items.filter { $0.isObligatory }
+        guard !obligatory.isEmpty else { return nil }
+
+        let cal = Calendar.current
+        var targetItem: PrayerTimeItem?
+        var targetDate: Date?
+
+        for item in obligatory {
+            let parts = item.time24.split(separator: ":")
+            guard parts.count == 2,
+                  let hour = Int(parts[0]),
+                  let minute = Int(parts[1]) else { continue }
+
+            if let candidate = cal.date(bySettingHour: hour, minute: minute, second: 0, of: now),
+               candidate > now {
+                targetItem = item
+                targetDate = candidate
+                break
+            }
+        }
+
+        if targetItem == nil, let fajr = obligatory.first {
+            let parts = fajr.time24.split(separator: ":")
+            if parts.count == 2,
+               let hour = Int(parts[0]),
+               let minute = Int(parts[1]),
+               let tomorrow = cal.date(byAdding: .day, value: 1, to: now),
+               let nextFajr = cal.date(bySettingHour: hour, minute: minute, second: 0, of: tomorrow) {
+                targetItem = fajr
+                targetDate = nextFajr
+            }
+        }
+
+        guard let item = targetItem, let date = targetDate else { return nil }
+        let seconds = max(0, Int(date.timeIntervalSince(now)))
+        let h = seconds / 3600
+        let m = (seconds % 3600) / 60
+        let s = seconds % 60
+        let formatted = String(format: "%02d:%02d:%02d", h, m, s)
+        return (item, formatted)
+    }
+
+    func formatArabic12Hour(_ time24: String) -> String {
+        let parts = time24.split(separator: ":")
+        guard parts.count == 2,
+              let hour24 = Int(parts[0]),
+              let minute = Int(parts[1]) else { return time24 }
+
+        let period = hour24 >= 12 ? "م" : "ص"
+        let hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12
+        return String(format: "%d:%02d %@", hour12, minute, period)
+    }
+
+    // MARK: CLLocationManagerDelegate
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        DispatchQueue.main.async {
+            self.locationStatus = status
+            if status == .authorizedWhenInUse || status == .authorizedAlways {
+                self.isLoading = true
+                manager.requestLocation()
+            } else if status == .denied || status == .restricted {
+                self.usingCurrentLocation = false
+                if self.items.isEmpty {
+                    self.fetchTimes(latitude: self.selectedCity.latitude, longitude: self.selectedCity.longitude)
+                }
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.first else { return }
+        DispatchQueue.main.async {
+            self.usingCurrentLocation = true
+        }
+        fetchTimes(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+
+        geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "ar_SA")) { [weak self] placemarks, _ in
+            guard let self = self, let placemark = placemarks?.first else { return }
+            let resolved = placemark.locality ?? placemark.subAdministrativeArea ?? placemark.administrativeArea ?? "موقعك الحالي"
+            DispatchQueue.main.async {
+                self.cityName = resolved
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        print("Location error: \(error.localizedDescription)")
+        DispatchQueue.main.async {
+            self.usingCurrentLocation = false
+            if self.items.isEmpty {
+                self.fetchTimes(latitude: self.selectedCity.latitude, longitude: self.selectedCity.longitude)
+            } else {
+                self.isLoading = false
+            }
+        }
+    }
+}
+
+struct PrayerTimesView: View {
+    @StateObject private var manager = PrayerTimesManager()
+    @State private var now = Date()
+    @State private var hasLoaded = false
+
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if manager.needsInitialPermissions {
+                    permissionsCard
+                }
+
+                nextPrayerCard
+
+                cityAndControlsCard
+
+                if let errorMessage = manager.errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                }
+
+                prayerListCard
+
+                Text("الحساب وفق تقويم أم القرى — مكة المكرمة")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.top, 4)
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("مواقيت الأذان")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    if manager.usingCurrentLocation {
+                        manager.useCurrentLocation()
+                    } else {
+                        manager.fetchTimes(latitude: manager.selectedCity.latitude, longitude: manager.selectedCity.longitude)
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+        }
+        .onAppear {
+            manager.refreshStatuses()
+            if !hasLoaded {
+                hasLoaded = true
+                manager.loadInitialTimes()
+            }
+        }
+        .onReceive(timer) { value in
+            now = value
+        }
+    }
+
+    private var permissionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "bell.and.waves.left.and.right")
+                    .foregroundColor(Color("AccentGold"))
+                Text("تفعيل الموقع والإشعارات")
+                    .font(.headline)
+            }
+
+            Text("اسمح لتطبيق حكيم بالوصول إلى موقعك لحساب مواقيت مدينتك في السعودية تلقائياً، وتفعيل الإشعارات للتنبيه عند دخول وقت كل صلاة.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+            Button {
+                manager.requestPermissionsAndLoad()
+            } label: {
+                Text("تفعيل الأذونات الآن")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color("AccentGold"))
+                    .foregroundColor(.white)
+                    .cornerRadius(12)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var nextPrayerCard: some View {
+        VStack(spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(manager.cityName)
+                        .font(.title3.weight(.bold))
+                    if !manager.hijriDate.isEmpty {
+                        Text(manager.hijriDate)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                if manager.isLoading {
+                    ProgressView()
+                } else {
+                    Image(systemName: manager.usingCurrentLocation ? "location.fill" : "building.2")
+                        .foregroundColor(Color("AccentGold"))
+                }
+            }
+
+            Divider()
+
+            if let next = manager.nextPrayer(now: now) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("الصلاة القادمة")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(next.item.name)
+                            .font(.title2.weight(.bold))
+                            .foregroundColor(Color("AccentGold"))
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(manager.formatArabic12Hour(next.item.time24))
+                            .font(.headline)
+                        Text("متبقي \(next.remaining)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } else {
+                Text("جاري تحميل مواقيت الأذان...")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 6)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var cityAndControlsCard: some View {
+        VStack(spacing: 12) {
+            Toggle(isOn: Binding(
+                get: { manager.notificationsEnabled },
+                set: { manager.setNotificationsEnabled($0) }
+            )) {
+                Label("تنبيهات الأذان", systemImage: "bell.fill")
+                    .font(.subheadline.weight(.medium))
+            }
+            .tint(Color("AccentGold"))
+
+            Divider()
+
+            HStack {
+                Menu {
+                    Button {
+                        manager.useCurrentLocation()
+                    } label: {
+                        Label("استخدام موقعي الحالي", systemImage: "location.fill")
+                    }
+                    Divider()
+                    ForEach(SaudiCity.all) { city in
+                        Button(city.name) {
+                            manager.selectCity(city)
+                        }
+                    }
+                } label: {
+                    Label("تغيير المدينة: \(manager.cityName)", systemImage: "mappin.and.ellipse")
+                        .font(.subheadline)
+                        .foregroundColor(Color("AccentGold"))
+                }
+                Spacer()
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
+    }
+
+    private var prayerListCard: some View {
+        let nextId = manager.nextPrayer(now: now)?.item.id
+
+        return VStack(spacing: 0) {
+            ForEach(Array(manager.items.enumerated()), id: \.element.id) { index, item in
+                let isNext = (item.id == nextId)
+                HStack {
+                    Image(systemName: item.icon)
+                        .frame(width: 26)
+                        .foregroundColor(isNext ? Color("AccentGold") : .secondary)
+
+                    Text(item.name)
+                        .font(.body.weight(isNext ? .bold : .regular))
+                        .foregroundColor(isNext ? Color("AccentGold") : .primary)
+
+                    Spacer()
+
+                    Text(manager.formatArabic12Hour(item.time24))
+                        .font(.body.weight(isNext ? .bold : .medium).monospacedDigit())
+                        .foregroundColor(isNext ? Color("AccentGold") : .primary)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 14)
+                .background(isNext ? Color("AccentGold").opacity(0.10) : Color.clear)
+
+                if index < manager.items.count - 1 {
+                    Divider()
+                        .padding(.horizontal)
+                }
+            }
+        }
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(16)
     }
 }
