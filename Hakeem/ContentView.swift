@@ -7,6 +7,7 @@ import AVFoundation
 struct RootView: View {
     @EnvironmentObject private var store: QuranStore
     @State private var showSplash = true
+@StateObject private var permissionPrompter = AppPermissionPrompter()
 
     var body: some View {
         ZStack {
@@ -21,6 +22,11 @@ struct RootView: View {
         .task {
             await store.load()
         }
+        .onChange(of: showSplash) { isShowing in
+            if !isShowing {
+                permissionPrompter.requestAllIfNeeded()
+            }
+                                  }
     }
 }
 
@@ -48,6 +54,13 @@ struct MainTabView: View {
             }
             .tabItem {
                 Label("ختمة", systemImage: "checkmark.seal")
+            }
+
+            NavigationStack {
+                AdhkarView()
+            }
+            .tabItem {
+                Label("أذكار", systemImage: "sparkles")
             }
 
             NavigationStack {
@@ -1143,5 +1156,225 @@ struct KhatmahView: View {
         }
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(16)
+    }
+}
+
+// MARK: - Startup Permission Prompter
+
+final class AppPermissionPrompter: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let locationManager = CLLocationManager()
+    private var didPromptThisLaunch = false
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+    }
+
+    func requestAllIfNeeded() {
+        guard !didPromptThisLaunch else { return }
+        didPromptThisLaunch = true
+
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            DispatchQueue.main.async {
+                if UserDefaults.standard.object(forKey: "hakeem.prayer.notificationsEnabled") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.prayer.notificationsEnabled")
+                }
+                if self.locationManager.authorizationStatus == .notDetermined {
+                    self.locationManager.requestWhenInUseAuthorization()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Daily Adhkar
+
+struct DhikrItem: Identifiable, Hashable {
+    let id: String
+    let text: String
+    let targetCount: Int
+    let virtue: String
+}
+
+struct AdhkarCategory: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let items: [DhikrItem]
+
+    static let all: [AdhkarCategory] = [
+        AdhkarCategory(
+            id: "morning",
+            title: "أذكار الصباح",
+            subtitle: "تحصين اليوم وبركته",
+            icon: "sunrise.fill",
+            items: [
+                DhikrItem(id: "m1", text: "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ.", targetCount: 1, virtue: "ذكر الصباح"),
+                DhikrItem(id: "m2", text: "اللَّهُمَّ بِكَ أَصْبَحْنَا، وَبِكَ أَمْسَيْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ النُّشُورُ.", targetCount: 1, virtue: "ذكر الصباح"),
+                DhikrItem(id: "m3", text: "اللَّهُمَّ أَنْتَ رَبِّي لَا إِلَهَ إِلَّا أَنْتَ، خَلَقْتَنِي وَأَنَا عَبْدُكَ، وَأَنَا عَلَى عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، وَأَبُوءُ بِذَنْبِي فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ.", targetCount: 1, virtue: "سيد الاستغفار"),
+                DhikrItem(id: "m4", text: "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ.", targetCount: 3, virtue: "لم يضره شيء"),
+                DhikrItem(id: "m5", text: "رَضِيتُ بِاللَّهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ نَبِيًّا.", targetCount: 3, virtue: "حق على الله أن يرضيه"),
+                DhikrItem(id: "m6", text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، عَدَدَ خَلْقِهِ، وَرِضَا نَفْسِهِ، وَزِنَةَ عَرْشِهِ، وَمِدَادَ كَلِمَاتِهِ.", targetCount: 3, virtue: "أجر عظيم"),
+                DhikrItem(id: "m7", text: "اللَّهُمَّ عَافِنِي فِي بَدَنِي، اللَّهُمَّ عَافِنِي فِي سَمْعِي، اللَّهُمَّ عَافِنِي فِي بَصَرِي، لَا إِلَهَ إِلَّا أَنْتَ.", targetCount: 3, virtue: "دعاء العافية"),
+                DhikrItem(id: "m8", text: "حَسْبِيَ اللَّهُ لَا إِلَهَ إِلَّا هُوَ عَلَيْهِ تَوَكَّلْتُ وَهُوَ رَبُّ الْعَرْشِ الْعَظِيمِ.", targetCount: 7, virtue: "كفاه الله ما أهمه")
+            ]
+        ),
+        AdhkarCategory(
+            id: "evening",
+            title: "أذكار المساء",
+            subtitle: "سكينة المساء وحفظ الليل",
+            icon: "sunset.fill",
+            items: [
+                DhikrItem(id: "e1", text: "أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ.", targetCount: 1, virtue: "ذكر المساء"),
+                DhikrItem(id: "e2", text: "اللَّهُمَّ بِكَ أَمْسَيْنَا، وَبِكَ أَصْبَحْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ الْمَصِيرُ.", targetCount: 1, virtue: "ذكر المساء"),
+                DhikrItem(id: "e3", text: "اللَّهُمَّ أَنْتَ رَبِّي لَا إِلَهَ إِلَّا أَنْتَ، خَلَقْتَنِي وَأَنَا عَبْدُكَ، وَأَنَا عَلَى عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، وَأَبُوءُ بِذَنْبِي فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ.", targetCount: 1, virtue: "سيد الاستغفار"),
+                DhikrItem(id: "e4", text: "أَعُوذُ بِكَلِمَاتِ اللَّهِ التَّامَّاتِ مِنْ شَرِّ مَا خَلَقَ.", targetCount: 3, virtue: "حفظ من الشر"),
+                DhikrItem(id: "e5", text: "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ.", targetCount: 3, virtue: "لم يضره شيء"),
+                DhikrItem(id: "e6", text: "يَا حَيُّ يَا قَيُّومُ بِرَحْمَتِكَ أَسْتَغِيثُ، أَصْلِحْ لِي شَأْنِي كُلَّهُ، وَلَا تَكِلْنِي إِلَى نَفْسِي طَرْفَةَ عَيْنٍ.", targetCount: 1, virtue: "تفويض الأمر لله"),
+                DhikrItem(id: "e7", text: "حَسْبِيَ اللَّهُ لَا إِلَهَ إِلَّا هُوَ عَلَيْهِ تَوَكَّلْتُ وَهُوَ رَبُّ الْعَرْشِ الْعَظِيمِ.", targetCount: 7, virtue: "كفاه الله ما أهمه")
+            ]
+        ),
+        AdhkarCategory(
+            id: "istighfar",
+            title: "الاستغفار والتسبيح",
+            subtitle: "مسبحة يومية بعدّاد تفاعلي",
+            icon: "hands.sparkles",
+            items: [
+                DhikrItem(id: "i1", text: "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ.", targetCount: 100, virtue: "كان النبي ﷺ يستغفر في اليوم أكثر من سبعين مرة"),
+                DhikrItem(id: "i2", text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ.", targetCount: 100, virtue: "حُطّت خطاياه وإن كانت مثل زبد البحر"),
+                DhikrItem(id: "i3", text: "سُبْحَانَ اللَّهِ، وَالْحَمْدُ لِلَّهِ، وَلَا إِلَهَ إِلَّا اللَّهُ، وَاللَّهُ أَكْبَرُ.", targetCount: 33, virtue: "أحب الكلام إلى الله"),
+                DhikrItem(id: "i4", text: "لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ.", targetCount: 100, virtue: "عدل عشر رقاب"),
+                DhikrItem(id: "i5", text: "اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ.", targetCount: 100, virtue: "من صلى عليّ واحدة صلى الله عليه عشراً"),
+                DhikrItem(id: "i6", text: "لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ.", targetCount: 33, virtue: "كنز من كنوز الجنة")
+            ]
+        ),
+        AdhkarCategory(
+            id: "after_prayer",
+            title: "أذكار بعد الصلاة",
+            subtitle: "تُقال دُبُرَ الصلوات المكتوبة",
+            icon: "clock.fill",
+            items: [
+                DhikrItem(id: "p1", text: "أَسْتَغْفِرُ اللَّهَ.", targetCount: 3, virtue: "بعد السلام مباشرة"),
+                DhikrItem(id: "p2", text: "اللَّهُمَّ أَنْتَ السَّلَامُ وَمِنْكَ السَّلَامُ، تَبَارَكْتَ يَا ذَا الْجَلَالِ وَالْإِكْرَامِ.", targetCount: 1, virtue: "دُبُرَ الصلاة"),
+                DhikrItem(id: "p3", text: "سُبْحَانَ اللَّهِ.", targetCount: 33, virtue: "ثلاثاً وثلاثين"),
+                DhikrItem(id: "p4", text: "الْحَمْدُ لِلَّهِ.", targetCount: 33, virtue: "ثلاثاً وثلاثين"),
+                DhikrItem(id: "p5", text: "اللَّهُ أَكْبَرُ.", targetCount: 33, virtue: "ثلاثاً وثلاثين"),
+                DhikrItem(id: "p6", text: "لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ.", targetCount: 1, virtue: "تمام المائة")
+            ]
+        ),
+        AdhkarCategory(
+            id: "sleep",
+            title: "أذكار النوم",
+            subtitle: "طمأنينة وحفظ قبل النوم",
+            icon: "moon.zzz.fill",
+            items: [
+                DhikrItem(id: "s1", text: "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا.", targetCount: 1, virtue: "عند النوم"),
+                DhikrItem(id: "s2", text: "بِاسْمِكَ رَبِّي وَضَعْتُ جَنْبِي، وَبِكَ أَرْفَعُهُ، فَإِنْ أَمْسَكْتَ نَفْسِي فَارْحَمْهَا، وَإِنْ أَرْسَلْتَهَا فَاحْفَظْهَا بِمَا تَحْفَظُ بِهِ عِبَادَكَ الصَّالِحِينَ.", targetCount: 1, virtue: "حفظ النفس"),
+                DhikrItem(id: "s3", text: "اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ.", targetCount: 3, virtue: "ثلاث مرات"),
+                DhikrItem(id: "s4", text: "سُبْحَانَ اللَّهِ (33) — الْحَمْدُ لِلَّهِ (33) — اللَّهُ أَكْبَرُ (34).", targetCount: 1, virtue: "خير من خادم")
+            ]
+        )
+    ]
+}
+
+struct AdhkarView: View {
+    var body: some View {
+        List {
+            ForEach(AdhkarCategory.all) { category in
+                NavigationLink {
+                    AdhkarDetailView(category: category)
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: category.icon == "hands.sparkles" ? "sparkles" : category.icon)
+                            .font(.title3)
+                            .frame(width: 36, height: 36)
+                            .background(Color("AccentGold").opacity(0.14))
+                            .foregroundColor(Color("AccentGold"))
+                            .cornerRadius(10)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(category.title)
+                                .font(.headline)
+                            Text("\(category.subtitle) • \(category.items.count) أذكار")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("الأذكار")
+    }
+}
+
+struct AdhkarDetailView: View {
+    let category: AdhkarCategory
+    @State private var counts: [String: Int] = [:]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                ForEach(category.items) { item in
+                    let current = counts[item.id] ?? 0
+                    let done = current >= item.targetCount
+
+                    Button {
+                        if current < item.targetCount {
+                            counts[item.id] = current + 1
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(item.text)
+                                .font(.body)
+                                .foregroundColor(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineSpacing(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Divider()
+
+                            HStack {
+                                Text(item.virtue)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+
+                                Spacer()
+
+                                HStack(spacing: 6) {
+                                    if done {
+                                        Image(systemName: "checkmark.circle.fill")
+                                    }
+                                    Text("\(current) / \(item.targetCount)")
+                                        .font(.subheadline.weight(.bold).monospacedDigit())
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(done ? Color("AccentGold") : Color("AccentGold").opacity(0.14))
+                                .foregroundColor(done ? .white : Color("AccentGold"))
+                                .cornerRadius(10)
+                            }
+                        }
+                        .padding()
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .cornerRadius(16)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(category.title)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("إعادة") {
+                    counts = [:]
+                }
+            }
+        }
     }
 }
