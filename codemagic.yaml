@@ -17,21 +17,25 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             SKIP_INSTALL=NO
-      - name: Ad-hoc sign and package IPA
+      - name: Bundle Adhan notification sound
         script: |
-          rm -rf build/Payload Hakeem.zip
+          rm -rf build/Payload Hakeem.zip /tmp/athan_repo /tmp/adhan_28s.m4a
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Hakeem.app build/Payload/
           chmod +x build/Payload/Hakeem.app/Hakeem
+          git clone --depth 1 https://github.com/abodehq/Athan-MP3 /tmp/athan_repo
+          ADHAN_SRC=$(find /tmp/athan_repo -iname "*.mp3" | grep -i -E "makkah|mecca|makka|haram" | head -n 1)
+          if [ -z "$ADHAN_SRC" ]; then ADHAN_SRC=$(find /tmp/athan_repo -iname "*.mp3" | head -n 1); fi
+          echo "=== SELECTED ADHAN: $ADHAN_SRC ==="
+          printf '%s\n' 'import Foundation' 'import AVFoundation' 'let args = CommandLine.arguments' 'let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))' 'let sem = DispatchSemaphore(value: 0)' 'guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { exit(1) }' 'let maxDur = min(CMTimeGetSeconds(asset.duration), 28.0)' 'exporter.outputURL = URL(fileURLWithPath: args[2])' 'exporter.outputFileType = .m4a' 'exporter.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxDur, preferredTimescale: 600))' 'exporter.exportAsynchronously { sem.signal() }' 'sem.wait()' > /tmp/trim_adhan.swift
+          swift /tmp/trim_adhan.swift "$ADHAN_SRC" /tmp/adhan_28s.m4a
+          afconvert -f caff -d LEI16@22050 -c 1 /tmp/adhan_28s.m4a build/Payload/Hakeem.app/adhan.caf
+          ls -lh build/Payload/Hakeem.app/adhan.caf
+      - name: Ad-hoc sign and package IPA
+        script: |
           codesign --force --deep --sign - build/Payload/Hakeem.app
-          echo "=== INFO.PLIST ==="
-          plutil -p build/Payload/Hakeem.app/Info.plist
-          echo "=== BINARY CHECK ==="
-          file build/Payload/Hakeem.app/Hakeem
           cd build
           zip -qry ../Hakeem.zip Payload -x "*.DS_Store"
-          echo "=== IPA CONTENTS ==="
-          unzip -l ../Hakeem.zip
           ls -lh ../Hakeem.zip
     artifacts:
       - Hakeem.zip
