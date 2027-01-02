@@ -121,6 +121,9 @@ final class AppPermissionPrompter: NSObject, ObservableObject, CLLocationManager
                 if UserDefaults.standard.object(forKey: "hakeem.reminders.khatmah") == nil {
                     UserDefaults.standard.set(granted, forKey: "hakeem.reminders.khatmah")
                 }
+                if UserDefaults.standard.object(forKey: "hakeem.reminders.duas") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.reminders.duas")
+                }
                 if granted {
                     SmartReminderScheduler.syncAll()
                 }
@@ -134,8 +137,22 @@ final class AppPermissionPrompter: NSObject, ObservableObject, CLLocationManager
 
 enum SmartReminderScheduler {
     static let morningId = "hakeem.reminder.morning"
+    static let duhaId = "hakeem.reminder.duha"
+    static let istighfarId = "hakeem.reminder.istighfar"
     static let eveningId = "hakeem.reminder.evening"
+    static let tasbihId = "hakeem.reminder.tasbih"
     static let khatmahId = "hakeem.reminder.khatmah"
+    static let sleepId = "hakeem.reminder.sleep"
+
+    static let allIds = [morningId, duhaId, istighfarId, eveningId, tasbihId, khatmahId, sleepId]
+
+    static let duaSamples: [String] = [
+        "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْمًا نَافِعًا، وَرِزْقًا طَيِّبًا، وَعَمَلًا مُتَقَبَّلًا.",
+        "يَا حَيُّ يَا قَيُّومُ بِرَحْمَتِكَ أَسْتَغِيثُ، أَصْلِحْ لِي شَأْنِي كُلَّهُ وَلَا تَكِلْنِي إِلَى نَفْسِي طَرْفَةَ عَيْنٍ.",
+        "رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً وَفِي الآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ.",
+        "اللَّهُمَّ أَعِنِّي عَلَى ذِكْرِكَ وَشُكْرِكَ وَحُسْنِ عِبَادَتِكَ.",
+        "اللَّهُمَّ اغْفِرْ لِي وَلِوَالِدَيَّ وَلِلْمُسْلِمِينَ وَالْمُسْلِمَاتِ الأَحْيَاءِ مِنْهُمْ وَالأَمْوَاتِ."
+    ]
 
     static func notificationSound() -> UNNotificationSound {
         if Bundle.main.url(forResource: "adhan", withExtension: "caf") != nil {
@@ -146,7 +163,7 @@ enum SmartReminderScheduler {
 
     static func syncAll() {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [morningId, eveningId, khatmahId])
+        center.removePendingNotificationRequests(withIdentifiers: allIds)
 
         if UserDefaults.standard.bool(forKey: "hakeem.reminders.morning") {
             scheduleDaily(
@@ -164,6 +181,28 @@ enum SmartReminderScheduler {
                 minute: 30,
                 title: "أذكار المساء",
                 body: "لا تنسَ أذكار المساء وطمأنينة قلبك."
+            )
+        }
+        if UserDefaults.standard.bool(forKey: "hakeem.reminders.duas") {
+            scheduleDaily(
+                id: duhaId, hour: 10, minute: 0,
+                title: "دعاء اليوم",
+                body: duaSamples.randomElement() ?? duaSamples[0]
+            )
+            scheduleDaily(
+                id: istighfarId, hour: 13, minute: 30,
+                title: "تذكير الاستغفار",
+                body: "أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ."
+            )
+            scheduleDaily(
+                id: tasbihId, hour: 19, minute: 30,
+                title: "ذكر وتسبيح",
+                body: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، سُبْحَانَ اللَّهِ الْعَظِيمِ."
+            )
+            scheduleDaily(
+                id: sleepId, hour: 22, minute: 30,
+                title: "دعاء قبل النوم",
+                body: "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا. لا تنسَ أذكار النوم في تطبيق حَكِيم."
             )
         }
         if UserDefaults.standard.bool(forKey: "hakeem.reminders.khatmah") {
@@ -1792,6 +1831,7 @@ struct EnhancedSettingsHubView: View {
     @AppStorage("hakeem.reminders.morning") private var morningReminder = false
     @AppStorage("hakeem.reminders.evening") private var eveningReminder = false
     @AppStorage("hakeem.reminders.khatmah") private var khatmahReminder = false
+    @AppStorage("hakeem.reminders.duas") private var duasReminder = false
     @State private var testSentAlert = false
 
     var body: some View {
@@ -1808,6 +1848,12 @@ struct EnhancedSettingsHubView: View {
                 }
                 .tint(Color("AccentGold"))
                 .onChange(of: eveningReminder) { _ in SmartReminderScheduler.syncAll() }
+
+                Toggle(isOn: $duasReminder) {
+                    Label("إشعارات الأدعية والتسبيح اليومية", systemImage: "sparkles")
+                }
+                .tint(Color("AccentGold"))
+                .onChange(of: duasReminder) { _ in SmartReminderScheduler.syncAll() }
 
                 Toggle(isOn: $khatmahReminder) {
                     Label("تذكير ورد الختمة (9:00 م)", systemImage: "book.closed")
