@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 struct ReaderView: View {
     @EnvironmentObject private var store: QuranStore
@@ -8,6 +9,9 @@ struct ReaderView: View {
 
     @AppStorage("hakeem.reader.fontSize") private var fontSize: Double = 28
     @AppStorage("hakeem.reader.mushafMode") private var mushafMode: Bool = true
+    @AppStorage("hakeem.reader.reciter") private var selectedReciterId: String = "ar.alafasy"
+    @StateObject private var audioPlayer = SurahAudioPlayer()
+    @State private var showTafsirSheet = false
     @State private var showCopiedToast = false
     @State private var toastMessage = "تم نسخ الآية"
 
@@ -19,10 +23,16 @@ struct ReaderView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 16) {
+                    if audioPlayer.isPlaying || audioPlayer.isLoading {
+                        miniAudioBar
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    }
+
                     if mushafMode {
                         continuousMushafPage
                             .padding(.horizontal, 12)
-                            .padding(.top, 12)
+                            .padding(.top, audioPlayer.isPlaying ? 0 : 12)
                             .padding(.bottom, 28)
                     } else {
                         surahHeader
@@ -68,6 +78,18 @@ struct ReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        showTafsirSheet = true
+                    } label: {
+                        Image(systemName: "text.book.closed")
+                    }
+
+                    Button {
+                        audioPlayer.toggle(surahNumber: surah.number, reciterId: selectedReciterId)
+                    } label: {
+                        Image(systemName: audioPlayer.isPlaying ? "stop.circle.fill" : "play.circle")
+                    }
+
                     Menu {
                         Button {
                             mushafMode.toggle()
@@ -76,6 +98,23 @@ struct ReaderView: View {
                                 mushafMode ? "عرض الآيات منفصلة" : "عرض المصحف المتصل",
                                 systemImage: mushafMode ? "list.bullet" : "book.pages"
                             )
+                        }
+                        Divider()
+                        Menu("اختيار القارئ") {
+                            ForEach(QuranReciter.all) { reciter in
+                                Button {
+                                    selectedReciterId = reciter.id
+                                    if audioPlayer.isPlaying {
+                                        audioPlayer.play(surahNumber: surah.number, reciterId: reciter.id)
+                                    }
+                                    showToast("القارئ: \(reciter.name)")
+                                } label: {
+                                    Label(
+                                        reciter.name,
+                                        systemImage: selectedReciterId == reciter.id ? "checkmark" : "waveform"
+                                    )
+                                }
+                            }
                         }
                         Divider()
                         Button {
@@ -107,6 +146,10 @@ struct ReaderView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showTafsirSheet) {
+                SurahTafsirSheet(surah: surah)
+                    .environment(\.layoutDirection, .rightToLeft)
+            }
             .onAppear {
                 if !mushafMode, let targetAyah {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -115,6 +158,9 @@ struct ReaderView: View {
                         }
                     }
                 }
+            }
+            .onDisappear {
+                audioPlayer.stop()
             }
             .overlay(alignment: .top) {
                 if showCopiedToast {
@@ -130,7 +176,39 @@ struct ReaderView: View {
         }
     }
 
-    /// Continuous Mushaf-style rendering without per-ayah cards or dividers.
+    private var miniAudioBar: some View {
+        let reciterName = QuranReciter.all.first(where: { $0.id == selectedReciterId })?.name ?? "مشاري العفاسي"
+        return HStack(spacing: 12) {
+            if audioPlayer.isLoading {
+                ProgressView()
+            } else {
+                Image(systemName: "waveform")
+                    .foregroundColor(Color("AccentGold"))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("تلاوة \(surah.name)")
+                    .font(.subheadline.weight(.semibold))
+                Text(reciterName)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button {
+                audioPlayer.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .foregroundColor(Color("AccentGold"))
+                    .padding(8)
+                    .background(Color("AccentGold").opacity(0.14))
+                    .clipShape(Circle())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color("CardBackground"))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     private var continuousMushafPage: some View {
         VStack(spacing: 18) {
             surahHeaderCompact
@@ -300,5 +378,228 @@ struct ReaderView: View {
                 showCopiedToast = false
             }
         }
+    }
+}
+
+// MARK: - Quran Audio Streaming
+
+struct QuranReciter: Identifiable {
+    let id: String
+    let name: String
+
+    static let all: [QuranReciter] = [
+        QuranReciter(id: "ar.alafasy", name: "مشاري راشد العفاسي"),
+        QuranReciter(id: "ar.husary", name: "محمود خليل الحصري"),
+        QuranReciter(id: "ar.abdulbasit", name: "عبدالباسط عبدالصمد")
+    ]
+}
+
+final class SurahAudioPlayer: ObservableObject {
+    @Published var isPlaying = false
+    @Published var isLoading = false
+    private var player: AVPlayer?
+
+    func toggle(surahNumber: Int, reciterId: String) {
+        if isPlaying || isLoading {
+            stop()
+        } else {
+            play(surahNumber: surahNumber, reciterId: reciterId)
+        }
+    }
+
+    func play(surahNumber: Int, reciterId: String) {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "cdn.islamic.network"
+        components.path = "/quran/audio-surah/128/\(reciterId)/\(surahNumber).mp3"
+        guard let url = components.url else { return }
+
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch { }
+
+        isLoading = true
+        let item = AVPlayerItem(url: url)
+        player = AVPlayer(playerItem: item)
+        player?.play()
+        isPlaying = true
+        isLoading = false
+    }
+
+    func stop() {
+        player?.pause()
+        player = nil
+        isPlaying = false
+        isLoading = false
+    }
+}
+
+// MARK: - Arabic Tafsir (Muyassar / Jalalayn / Waseet)
+
+enum TafsirEdition: String, CaseIterable, Identifiable {
+    case muyassar = "ar.muyassar"
+    case jalalayn = "ar.jalalayn"
+    case waseet = "ar.waseet"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .muyassar: return "التفسير الميسر"
+        case .jalalayn: return "تفسير الجلالين"
+        case .waseet: return "التفسير الوسيط"
+        }
+    }
+}
+
+private struct TafsirAPIResponse: Decodable {
+    struct DataPayload: Decodable {
+        struct TafsirAyah: Decodable {
+            let numberInSurah: Int
+            let text: String
+        }
+        let ayahs: [TafsirAyah]
+    }
+    let data: DataPayload
+}
+
+struct SurahTafsirSheet: View {
+    let surah: Surah
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("hakeem.tafsir.edition") private var editionRaw: String = TafsirEdition.muyassar.rawValue
+    @State private var entries: [Int: String] = [:]
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    private var selectedEdition: TafsirEdition {
+        TafsirEdition(rawValue: editionRaw) ?? .muyassar
+    }
+
+    private func cacheKey(for edition: TafsirEdition) -> String {
+        "hakeem.tafsir.\(edition.rawValue).\(surah.number)"
+    }
+
+    private func loadTafsir() {
+        let edition = selectedEdition
+        let key = cacheKey(for: edition)
+
+        if let data = UserDefaults.standard.data(forKey: key),
+           let cached = try? JSONDecoder().decode([Int: String].self, from: data) {
+            entries = cached
+            errorMessage = nil
+            return
+        }
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.alquran.cloud"
+        components.path = "/v1/surah/\(surah.number)/\(edition.rawValue)"
+        guard let url = components.url else { return }
+
+        isLoading = true
+        errorMessage = nil
+
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            DispatchQueue.main.async {
+                isLoading = false
+                if error != nil {
+                    errorMessage = "تعذّر تحميل التفسير. تأكد من الاتصال بالإنترنت."
+                    return
+                }
+                guard let data = data,
+                      let decoded = try? JSONDecoder().decode(TafsirAPIResponse.self, from: data) else {
+                    errorMessage = "تعذّر قراءة بيانات التفسير."
+                    return
+                }
+                var map: [Int: String] = [:]
+                for ayah in decoded.data.ayahs {
+                    map[ayah.numberInSurah] = ayah.text
+                }
+                entries = map
+                if let encoded = try? JSONEncoder().encode(map) {
+                    UserDefaults.standard.set(encoded, forKey: key)
+                }
+            }
+        }.resume()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("نوع التفسير", selection: $editionRaw) {
+                    ForEach(TafsirEdition.allCases) { edition in
+                        Text(edition.title).tag(edition.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding()
+                .onChange(of: editionRaw) { _ in
+                    entries = [:]
+                    loadTafsir()
+                }
+
+                if isLoading {
+                    Spacer()
+                    ProgressView("جاري تحميل \(selectedEdition.title)...")
+                    Spacer()
+                } else if let errorMessage = errorMessage {
+                    Spacer()
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        Button("إعادة المحاولة") {
+                            loadTafsir()
+                        }
+                        .foregroundColor(Color("AccentGold"))
+                    }
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            ForEach(surah.ayahs) { ayah in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("\(ayah.text) ﴿\(arabicDigits(ayah.numberInSurah))﴾")
+                                        .font(.uthmani(22))
+                                        .foregroundColor(Color("PrimaryText"))
+                                        .lineSpacing(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    Divider()
+
+                                    Text(entries[ayah.numberInSurah] ?? "...")
+                                        .font(.body)
+                                        .foregroundColor(Color("SecondaryText"))
+                                        .lineSpacing(6)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding()
+                                .background(Color("CardBackground"))
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            }
+                        }
+                        .padding()
+                    }
+                    .background(Color("AppBackground"))
+                }
+            }
+            .navigationTitle("تفسير \(surah.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("إغلاق") { dismiss() }
+                }
+            }
+            .onAppear {
+                loadTafsir()
+            }
+        }
+    }
+
+    private func arabicDigits(_ number: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "ar_SA")
+        return formatter.string(from: NSNumber(value: number)) ?? "\(number)"
     }
 }
