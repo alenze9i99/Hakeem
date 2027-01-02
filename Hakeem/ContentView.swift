@@ -4,10 +4,12 @@ import UserNotifications
 import Combine
 import AVFoundation
 
+// MARK: - Root & Clean 5-Tab Navigation
+
 struct RootView: View {
     @EnvironmentObject private var store: QuranStore
+    @StateObject private var permissionPrompter = AppPermissionPrompter()
     @State private var showSplash = true
-@StateObject private var permissionPrompter = AppPermissionPrompter()
 
     var body: some View {
         ZStack {
@@ -26,7 +28,7 @@ struct RootView: View {
             if !isShowing {
                 permissionPrompter.requestAllIfNeeded()
             }
-                                  }
+        }
     }
 }
 
@@ -37,6 +39,22 @@ struct MainTabView: View {
         TabView {
             NavigationStack {
                 SurahListView()
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            HStack(spacing: 14) {
+                                NavigationLink {
+                                    SearchView()
+                                } label: {
+                                    Image(systemName: "magnifyingglass")
+                                }
+                                NavigationLink {
+                                    BookmarksView()
+                                } label: {
+                                    Image(systemName: "bookmark")
+                                }
+                            }
+                        }
+                    }
             }
             .tabItem {
                 Label("المصحف", systemImage: "book.closed")
@@ -64,21 +82,7 @@ struct MainTabView: View {
             }
 
             NavigationStack {
-                SearchView()
-            }
-            .tabItem {
-                Label("بحث", systemImage: "magnifyingglass")
-            }
-
-            NavigationStack {
-                BookmarksView()
-            }
-            .tabItem {
-                Label("العلامات", systemImage: "bookmark")
-            }
-
-            NavigationStack {
-                SettingsView()
+                EnhancedSettingsHubView()
             }
             .tabItem {
                 Label("الإعدادات", systemImage: "gearshape")
@@ -88,7 +92,119 @@ struct MainTabView: View {
     }
 }
 
-// MARK: - Saudi Prayer Times (Umm Al-Qura)
+// MARK: - Startup Permission Prompter & Smart Notification Hub
+
+final class AppPermissionPrompter: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let locationManager = CLLocationManager()
+    private var didPromptThisLaunch = false
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+    }
+
+    func requestAllIfNeeded() {
+        guard !didPromptThisLaunch else { return }
+        didPromptThisLaunch = true
+
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            DispatchQueue.main.async {
+                if UserDefaults.standard.object(forKey: "hakeem.prayer.notificationsEnabled") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.prayer.notificationsEnabled")
+                }
+                if UserDefaults.standard.object(forKey: "hakeem.reminders.morning") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.reminders.morning")
+                }
+                if UserDefaults.standard.object(forKey: "hakeem.reminders.evening") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.reminders.evening")
+                }
+                if UserDefaults.standard.object(forKey: "hakeem.reminders.khatmah") == nil {
+                    UserDefaults.standard.set(granted, forKey: "hakeem.reminders.khatmah")
+                }
+                if granted {
+                    SmartReminderScheduler.syncAll()
+                }
+                if self.locationManager.authorizationStatus == .notDetermined {
+                    self.locationManager.requestWhenInUseAuthorization()
+                }
+            }
+        }
+    }
+}
+
+enum SmartReminderScheduler {
+    static let morningId = "hakeem.reminder.morning"
+    static let eveningId = "hakeem.reminder.evening"
+    static let khatmahId = "hakeem.reminder.khatmah"
+
+    static func notificationSound() -> UNNotificationSound {
+        if Bundle.main.url(forResource: "adhan", withExtension: "caf") != nil {
+            return UNNotificationSound(named: UNNotificationSoundName("adhan.caf"))
+        }
+        return .default
+    }
+
+    static func syncAll() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [morningId, eveningId, khatmahId])
+
+        if UserDefaults.standard.bool(forKey: "hakeem.reminders.morning") {
+            scheduleDaily(
+                id: morningId,
+                hour: 6,
+                minute: 0,
+                title: "أذكار الصباح",
+                body: "ابدأ يومك بحصن المسلم وذكر الله في تطبيق حَكِيم."
+            )
+        }
+        if UserDefaults.standard.bool(forKey: "hakeem.reminders.evening") {
+            scheduleDaily(
+                id: eveningId,
+                hour: 16,
+                minute: 30,
+                title: "أذكار المساء",
+                body: "لا تنسَ أذكار المساء وطمأنينة قلبك."
+            )
+        }
+        if UserDefaults.standard.bool(forKey: "hakeem.reminders.khatmah") {
+            scheduleDaily(
+                id: khatmahId,
+                hour: 21,
+                minute: 0,
+                title: "وردك اليومي من القرآن",
+                body: "حان وقت قراءة ورد الختمة اليومي في تطبيق حَكِيم."
+            )
+        }
+    }
+
+    private static func scheduleDaily(id: String, hour: Int, minute: Int, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+
+        var comps = DateComponents()
+        comps.hour = hour
+        comps.minute = minute
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+    }
+
+    static func sendTestNotification(withAdhan: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = withAdhan ? "تجربة إشعار الأذان" : "تجربة إشعار حَكِيم"
+        content.body = withAdhan ? "إذا سمعت صوت الأذان فكل شيء مضبوط تماماً." : "الإشعارات تعمل بنجاح."
+        content.sound = withAdhan ? notificationSound() : .default
+
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "hakeem.test.\(UUID().uuidString)", content: content, trigger: trigger)
+        )
+    }
+}
+
+// MARK: - Saudi Prayer Times (Umm Al-Qura) + Offline Cache + Qibla Compass
 
 struct SaudiCity: Identifiable, Hashable {
     let id: String
@@ -112,12 +228,20 @@ struct SaudiCity: Identifiable, Hashable {
     ]
 }
 
-struct PrayerTimeItem: Identifiable {
+struct PrayerTimeItem: Identifiable, Codable {
     let id: String
     let name: String
     let time24: String
     let icon: String
     let isObligatory: Bool
+}
+
+private struct CachedPrayerData: Codable {
+    let items: [PrayerTimeItem]
+    let hijriDate: String
+    let cityName: String
+    let latitude: Double
+    let longitude: Double
 }
 
 private struct AlAdhanResponse: Decodable {
@@ -132,9 +256,7 @@ private struct AlAdhanResponse: Decodable {
         }
         struct DateInfo: Decodable {
             struct Hijri: Decodable {
-                struct Month: Decodable {
-                    let ar: String
-                }
+                struct Month: Decodable { let ar: String }
                 let day: String
                 let month: Month
                 let year: String
@@ -152,7 +274,6 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
     @Published var items: [PrayerTimeItem] = []
     @Published var cityName: String = "الرياض"
     @Published var hijriDate: String = ""
-    @Published var gregorianDate: String = ""
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var locationStatus: CLAuthorizationStatus = .notDetermined
@@ -161,12 +282,15 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
     @Published var selectedCity: SaudiCity = SaudiCity.all[0]
     @Published var usingCurrentLocation = false
     @Published var isPlayingAdhan = false
-    
+    @Published var currentLatitude: Double = 24.7136
+    @Published var currentLongitude: Double = 46.6753
+
     private let locationManager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var audioPlayer: AVAudioPlayer?
     private let savedCityKey = "hakeem.prayer.cityId"
     private let notifEnabledKey = "hakeem.prayer.notificationsEnabled"
+    private let cacheKey = "hakeem.prayer.cache"
     private let prayerIds = ["fajr", "dhuhr", "asr", "maghrib", "isha"]
 
     override init() {
@@ -179,6 +303,17 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
            let city = SaudiCity.all.first(where: { $0.id == savedId }) {
             selectedCity = city
             cityName = city.name
+            currentLatitude = city.latitude
+            currentLongitude = city.longitude
+        }
+
+        if let data = UserDefaults.standard.data(forKey: cacheKey),
+           let cached = try? JSONDecoder().decode(CachedPrayerData.self, from: data) {
+            items = cached.items
+            hijriDate = cached.hijriDate
+            cityName = cached.cityName
+            currentLatitude = cached.latitude
+            currentLongitude = cached.longitude
         }
 
         if UserDefaults.standard.object(forKey: notifEnabledKey) != nil {
@@ -190,6 +325,19 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
 
     var needsInitialPermissions: Bool {
         locationStatus == .notDetermined || notificationStatus == .notDetermined
+    }
+
+    var qiblaBearing: Double {
+        let kaabaLat = 21.4225 * .pi / 180
+        let kaabaLon = 39.8262 * .pi / 180
+        let userLat = currentLatitude * .pi / 180
+        let userLon = currentLongitude * .pi / 180
+        let dLon = kaabaLon - userLon
+        let y = sin(dLon) * cos(kaabaLat)
+        let x = cos(userLat) * sin(kaabaLat) - sin(userLat) * cos(kaabaLat) * cos(dLon)
+        var degrees = atan2(y, x) * 180 / .pi
+        if degrees < 0 { degrees += 360 }
+        return degrees
     }
 
     func refreshStatuses() {
@@ -246,6 +394,8 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
         usingCurrentLocation = false
         selectedCity = city
         cityName = city.name
+        currentLatitude = city.latitude
+        currentLongitude = city.longitude
         UserDefaults.standard.set(city.id, forKey: savedCityKey)
         fetchTimes(latitude: city.latitude, longitude: city.longitude)
     }
@@ -273,9 +423,7 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
                         self.notificationStatus = granted ? .authorized : .denied
                         self.notificationsEnabled = granted
                         UserDefaults.standard.set(granted, forKey: self.notifEnabledKey)
-                        if granted {
-                            self.scheduleNotifications()
-                        }
+                        if granted { self.scheduleNotifications() }
                     }
                 }
             } else if notificationStatus == .authorized {
@@ -292,8 +440,10 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
     }
 
     func fetchTimes(latitude: Double, longitude: Double) {
+        currentLatitude = latitude
+        currentLongitude = longitude
+
         let timestamp = Int(Date().timeIntervalSince1970)
-        // method=4: Umm Al-Qura University, Makkah (Official Saudi Arabia method)
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.aladhan.com"
@@ -315,20 +465,23 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
                 guard let self = self else { return }
                 self.isLoading = false
 
-                if let error = error {
-                    self.errorMessage = "تعذّر تحديث المواقيت حالياً. تأكد من الاتصال بالإنترنت."
-                    print("Prayer fetch error: \(error.localizedDescription)")
+                if error != nil {
+                    if self.items.isEmpty {
+                        self.errorMessage = "تعذّر تحديث المواقيت حالياً. تأكد من الاتصال بالإنترنت."
+                    }
                     return
                 }
 
                 guard let data = data,
                       let decoded = try? JSONDecoder().decode(AlAdhanResponse.self, from: data) else {
-                    self.errorMessage = "تعذّر قراءة بيانات مواقيت الصلاة."
+                    if self.items.isEmpty {
+                        self.errorMessage = "تعذّر قراءة بيانات مواقيت الصلاة."
+                    }
                     return
                 }
 
                 let t = decoded.data.timings
-                self.items = [
+                let newItems = [
                     PrayerTimeItem(id: "fajr", name: "الفجر", time24: self.cleanTime(t.Fajr), icon: "sunrise", isObligatory: true),
                     PrayerTimeItem(id: "sunrise", name: "الشروق", time24: self.cleanTime(t.Sunrise), icon: "sun.horizon", isObligatory: false),
                     PrayerTimeItem(id: "dhuhr", name: "الظهر", time24: self.cleanTime(t.Dhuhr), icon: "sun.max", isObligatory: true),
@@ -336,10 +489,16 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
                     PrayerTimeItem(id: "maghrib", name: "المغرب", time24: self.cleanTime(t.Maghrib), icon: "sunset", isObligatory: true),
                     PrayerTimeItem(id: "isha", name: "العشاء", time24: self.cleanTime(t.Isha), icon: "moon.stars", isObligatory: true)
                 ]
-
                 let h = decoded.data.date.hijri
-                self.hijriDate = "\(h.day) \(h.month.ar) \(h.year) هـ"
-                self.gregorianDate = decoded.data.date.readable
+                let hijri = "\(h.day) \(h.month.ar) \(h.year) هـ"
+
+                self.items = newItems
+                self.hijriDate = hijri
+
+                let cache = CachedPrayerData(items: newItems, hijriDate: hijri, cityName: self.cityName, latitude: latitude, longitude: longitude)
+                if let encoded = try? JSONEncoder().encode(cache) {
+                    UserDefaults.standard.set(encoded, forKey: self.cacheKey)
+                }
 
                 if self.notificationsEnabled && self.notificationStatus == .authorized {
                     self.scheduleNotifications()
@@ -364,23 +523,14 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
             let content = UNMutableNotificationContent()
             content.title = "حان وقت صلاة \(item.name)"
             content.body = "حسب تقويم أم القرى — \(cityName)"
-            if Bundle.main.url(forResource: "adhan", withExtension: "caf") != nil {
-                content.sound = UNNotificationSound(named: UNNotificationSoundName("adhan.caf"))
-            } else {
-                content.sound = .default
-            }
+            content.sound = SmartReminderScheduler.notificationSound()
 
             var components = DateComponents()
             components.hour = hour
             components.minute = minute
 
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-            let request = UNNotificationRequest(
-                identifier: "hakeem.prayer.\(item.id)",
-                content: content,
-                trigger: trigger
-            )
-            center.add(request)
+            center.add(UNNotificationRequest(identifier: "hakeem.prayer.\(item.id)", content: content, trigger: trigger))
         }
     }
 
@@ -420,11 +570,7 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
 
         guard let item = targetItem, let date = targetDate else { return nil }
         let seconds = max(0, Int(date.timeIntervalSince(now)))
-        let h = seconds / 3600
-        let m = (seconds % 3600) / 60
-        let s = seconds % 60
-        let formatted = String(format: "%02d:%02d:%02d", h, m, s)
-        return (item, formatted)
+        return (item, String(format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60))
     }
 
     func toggleTestAdhan() {
@@ -456,8 +602,6 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
         let hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12
         return String(format: "%d:%02d %@", hour12, minute, period)
     }
-
-    // MARK: CLLocationManagerDelegate
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
@@ -492,14 +636,117 @@ final class PrayerTimesManager: NSObject, ObservableObject, CLLocationManagerDel
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        print("Location error: \(error.localizedDescription)")
         DispatchQueue.main.async {
             self.usingCurrentLocation = false
+            self.isLoading = false
             if self.items.isEmpty {
                 self.fetchTimes(latitude: self.selectedCity.latitude, longitude: self.selectedCity.longitude)
-            } else {
-                self.isLoading = false
             }
+        }
+    }
+}
+
+final class CompassManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var heading: Double = 0
+    private let manager = CLLocationManager()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+    }
+
+    func start() {
+        if CLLocationManager.headingAvailable() {
+            manager.startUpdatingHeading()
+        }
+    }
+
+    func stop() {
+        manager.stopUpdatingHeading()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        DispatchQueue.main.async {
+            self.heading = value
+        }
+    }
+}
+
+struct QiblaCompassView: View {
+    let qiblaBearing: Double
+    let cityName: String
+    @StateObject private var compass = CompassManager()
+    @State private var wasAligned = false
+
+    private var relativeAngle: Double {
+        var delta = qiblaBearing - compass.heading
+        if delta < -180 { delta += 360 }
+        if delta > 180 { delta -= 360 }
+        return delta
+    }
+
+    private var isAligned: Bool {
+        abs(relativeAngle) <= 5
+    }
+
+    var body: some View {
+        VStack(spacing: 24) {
+            VStack(spacing: 6) {
+                Text("اتجاه القبلة")
+                    .font(.title2.weight(.bold))
+                Text("\(cityName) • زاوية \(Int(qiblaBearing.rounded()))°")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+
+            ZStack {
+                Circle()
+                    .stroke(isAligned ? Color("AccentGold") : Color.secondary.opacity(0.25), lineWidth: isAligned ? 6 : 3)
+                    .frame(width: 240, height: 240)
+
+                Circle()
+                    .fill(Color("AccentGold").opacity(isAligned ? 0.14 : 0.05))
+                    .frame(width: 224, height: 224)
+
+                VStack {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 56))
+                        .foregroundColor(isAligned ? Color("AccentGold") : .primary)
+                    Spacer()
+                }
+                .frame(height: 180)
+                .rotationEffect(.degrees(relativeAngle))
+                .animation(.easeOut(duration: 0.15), value: relativeAngle)
+
+                VStack(spacing: 4) {
+                    Image(systemName: "location.north.fill")
+                        .font(.title3)
+                        .foregroundColor(Color("AccentGold"))
+                    Text(isAligned ? "أنت باتجاه القبلة" : "أدر الجوال نحو السهم")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(isAligned ? Color("AccentGold") : .secondary)
+                }
+            }
+
+            Text("ملاحظة: أبعد الجوال عن المغناطيس للحصول على أدق قراءة للبوصلة.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("القبلة")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { compass.start() }
+        .onDisappear { compass.stop() }
+        .onChange(of: isAligned) { aligned in
+            if aligned && !wasAligned {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+            wasAligned = aligned
         }
     }
 }
@@ -519,6 +766,27 @@ struct PrayerTimesView: View {
                 }
 
                 nextPrayerCard
+
+                NavigationLink {
+                    QiblaCompassView(qiblaBearing: manager.qiblaBearing, cityName: manager.cityName)
+                } label: {
+                    HStack {
+                        Label("بوصلة اتجاه القبلة", systemImage: "safari.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Color("AccentGold"))
+                        Spacer()
+                        Text("\(Int(manager.qiblaBearing.rounded()))°")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                        Image(systemName: "chevron.left")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .cornerRadius(16)
+                }
+                .buttonStyle(.plain)
 
                 cityAndControlsCard
 
@@ -575,7 +843,7 @@ struct PrayerTimesView: View {
                     .font(.headline)
             }
 
-            Text("اسمح لتطبيق حكيم بالوصول إلى موقعك لحساب مواقيت مدينتك في السعودية تلقائياً، وتفعيل الإشعارات للتنبيه عند دخول وقت كل صلاة.")
+            Text("اسمح لتطبيق حَكِيم بالوصول إلى موقعك لحساب مواقيت مدينتك في السعودية تلقائياً، وتفعيل الإشعارات للتنبيه عند دخول وقت كل صلاة.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
 
@@ -683,14 +951,19 @@ struct PrayerTimesView: View {
                 }
                 Spacer()
             }
+
             Divider()
+
             Button {
                 manager.toggleTestAdhan()
             } label: {
-                Label(manager.isPlayingAdhan ? "إيقاف صوت الأذان" : "تجربة صوت الأذان", systemImage: manager.isPlayingAdhan ? "stop.circle.fill" : "speaker.wave.2.fill")
-                    .font(.subheadline)
-                    .foregroundColor(Color("AccentGold"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Label(
+                    manager.isPlayingAdhan ? "إيقاف صوت الأذان" : "تجربة صوت الأذان",
+                    systemImage: manager.isPlayingAdhan ? "stop.circle.fill" : "speaker.wave.2.fill"
+                )
+                .font(.subheadline)
+                .foregroundColor(Color("AccentGold"))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding()
@@ -733,7 +1006,8 @@ struct PrayerTimesView: View {
         .cornerRadius(16)
     }
 }
-// MARK: - Khatmah Planner
+
+// MARK: - Khatmah Planner (Direct Reader Integration)
 
 struct KhatmahDay: Identifiable, Codable {
     let dayNumber: Int
@@ -785,24 +1059,15 @@ final class KhatmahManager: ObservableObject {
             var daySurahs: [Int] = []
 
             while currentIndex < ordered.count {
-                let mustLeave = remainingDays
                 let leftAfterTaking = (ordered.count - currentIndex) - 1
                 let surah = ordered[currentIndex]
-                let weight = max(1, surah.ayahs.count)
-
                 daySurahs.append(surah.number)
-                accumulatedWeight += weight
+                accumulatedWeight += max(1, surah.ayahs.count)
                 currentIndex += 1
 
-                if remainingDays == 0 {
-                    continue
-                }
-                if leftAfterTaking < mustLeave {
-                    break
-                }
-                if accumulatedWeight >= targetAccumulated {
-                    break
-                }
+                if remainingDays == 0 { continue }
+                if leftAfterTaking < remainingDays { break }
+                if accumulatedWeight >= targetAccumulated { break }
             }
 
             if !daySurahs.isEmpty {
@@ -858,6 +1123,7 @@ final class KhatmahManager: ObservableObject {
         schedule.first { !completedDays.contains($0.dayNumber) }
     }
 }
+
 struct KhatmahView: View {
     @EnvironmentObject private var store: QuranStore
     @StateObject private var manager = KhatmahManager()
@@ -961,6 +1227,7 @@ struct KhatmahView: View {
             .presentationDetents([.medium])
         }
     }
+
     private var progressCard: some View {
         let doneDays = manager.schedule.filter { manager.completedDays.contains($0.dayNumber) }.count
         let percent = Int((manager.progress * 100).rounded())
@@ -992,11 +1259,11 @@ struct KhatmahView: View {
     }
 
     private func todayCard(day: KhatmahDay) -> some View {
-        let names = day.surahNumbers.compactMap { surahByNumber[$0]?.name }
-        let ayahCount = day.surahNumbers.reduce(0) { $0 + (surahByNumber[$1]?.ayahs.count ?? 0) }
+        let daySurahs = day.surahNumbers.compactMap { surahByNumber[$0] }
+        let ayahCount = daySurahs.reduce(0) { $0 + $1.ayahs.count }
         let estMinutes = max(3, ayahCount / 10)
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("وردك التالي — اليوم \(day.dayNumber)")
                     .font(.headline)
@@ -1007,9 +1274,27 @@ struct KhatmahView: View {
                     .foregroundColor(.secondary)
             }
 
-            Text(names.joined(separator: " • "))
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.primary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(daySurahs) { surah in
+                        NavigationLink {
+                            ReaderView(surah: surah, targetAyah: nil)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "book.fill")
+                                    .font(.caption)
+                                Text(surah.name)
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color("AccentGold").opacity(0.14))
+                            .foregroundColor(Color("AccentGold"))
+                            .cornerRadius(10)
+                        }
+                    }
+                }
+            }
 
             Button {
                 manager.toggleDay(day.dayNumber)
@@ -1105,48 +1390,61 @@ struct KhatmahView: View {
             ForEach(Array(manager.schedule.enumerated()), id: \.element.id) { index, day in
                 let isDone = manager.completedDays.contains(day.dayNumber)
                 let isNext = (day.dayNumber == nextId)
-                let names = day.surahNumbers.compactMap { surahByNumber[$0]?.name }
-                let ayahCount = day.surahNumbers.reduce(0) { $0 + (surahByNumber[$1]?.ayahs.count ?? 0) }
+                let daySurahs = day.surahNumbers.compactMap { surahByNumber[$0] }
+                let ayahCount = daySurahs.reduce(0) { $0 + $1.ayahs.count }
 
-                Button {
-                    manager.toggleDay(day.dayNumber)
-                } label: {
-                    HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
+                    Button {
+                        manager.toggleDay(day.dayNumber)
+                    } label: {
                         Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
                             .foregroundColor(isDone ? Color("AccentGold") : .secondary)
+                    }
+                    .buttonStyle(.plain)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("اليوم \(day.dayNumber)")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundColor(isNext ? Color("AccentGold") : .primary)
-                                if isNext {
-                                    Text("التالي")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color("AccentGold").opacity(0.18))
-                                        .foregroundColor(Color("AccentGold"))
-                                        .cornerRadius(6)
-                                }
-                                Spacer()
-                                Text("\(day.surahNumbers.count) سورة • \(ayahCount) آية")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("اليوم \(day.dayNumber)")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(isNext ? Color("AccentGold") : .primary)
+                            if isNext {
+                                Text("التالي")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color("AccentGold").opacity(0.18))
+                                    .foregroundColor(Color("AccentGold"))
+                                    .cornerRadius(6)
                             }
-
-                            Text(names.joined(separator: "، "))
-                                .font(.footnote)
+                            Spacer()
+                            Text("\(daySurahs.count) سورة • \(ayahCount) آية")
+                                .font(.caption2)
                                 .foregroundColor(.secondary)
-                                .multilineTextAlignment(.leading)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(daySurahs) { surah in
+                                    NavigationLink {
+                                        ReaderView(surah: surah, targetAyah: nil)
+                                    } label: {
+                                        Text(surah.name)
+                                            .font(.caption)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Color(.tertiarySystemGroupedBackground))
+                                            .foregroundColor(.primary)
+                                            .cornerRadius(8)
+                                    }
+                                }
+                            }
                         }
                     }
-                    .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(isNext ? Color("AccentGold").opacity(0.08) : Color.clear)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .padding(.vertical, 12)
+                .background(isNext ? Color("AccentGold").opacity(0.08) : Color.clear)
 
                 if index < manager.schedule.count - 1 {
                     Divider()
@@ -1159,35 +1457,7 @@ struct KhatmahView: View {
     }
 }
 
-// MARK: - Startup Permission Prompter
-
-final class AppPermissionPrompter: NSObject, ObservableObject, CLLocationManagerDelegate {
-    private let locationManager = CLLocationManager()
-    private var didPromptThisLaunch = false
-
-    override init() {
-        super.init()
-        locationManager.delegate = self
-    }
-
-    func requestAllIfNeeded() {
-        guard !didPromptThisLaunch else { return }
-        didPromptThisLaunch = true
-
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            DispatchQueue.main.async {
-                if UserDefaults.standard.object(forKey: "hakeem.prayer.notificationsEnabled") == nil {
-                    UserDefaults.standard.set(granted, forKey: "hakeem.prayer.notificationsEnabled")
-                }
-                if self.locationManager.authorizationStatus == .notDetermined {
-                    self.locationManager.requestWhenInUseAuthorization()
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Daily Adhkar
+// MARK: - Daily Adhkar (Persistent Daily Progress + Free Tasbih Counter)
 
 struct DhikrItem: Identifiable, Hashable {
     let id: String
@@ -1239,7 +1509,7 @@ struct AdhkarCategory: Identifiable, Hashable {
             id: "istighfar",
             title: "الاستغفار والتسبيح",
             subtitle: "مسبحة يومية بعدّاد تفاعلي",
-            icon: "hands.sparkles",
+            icon: "sparkles",
             items: [
                 DhikrItem(id: "i1", text: "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ.", targetCount: 100, virtue: "كان النبي ﷺ يستغفر في اليوم أكثر من سبعين مرة"),
                 DhikrItem(id: "i2", text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ.", targetCount: 100, virtue: "حُطّت خطاياه وإن كانت مثل زبد البحر"),
@@ -1278,30 +1548,148 @@ struct AdhkarCategory: Identifiable, Hashable {
     ]
 }
 
+struct FreeTasbihView: View {
+    @AppStorage("hakeem.tasbih.total") private var totalCount: Int = 0
+    @State private var sessionCount: Int = 0
+    @State private var target: Int = 33
+    private let phrases = ["سبحان الله", "الحمد لله", "الله أكبر", "أستغفر الله", "لا إله إلا الله"]
+    @State private var selectedPhrase = "سبحان الله"
+
+    var body: some View {
+        VStack(spacing: 22) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(phrases, id: \.self) { phrase in
+                        Button {
+                            selectedPhrase = phrase
+                            sessionCount = 0
+                        } label: {
+                            Text(phrase)
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(selectedPhrase == phrase ? Color("AccentGold") : Color(.secondarySystemGroupedBackground))
+                                .foregroundColor(selectedPhrase == phrase ? .white : .primary)
+                                .cornerRadius(12)
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+
+            HStack(spacing: 12) {
+                ForEach([33, 100, 1000], id: \.self) { value in
+                    Button("الهدف: \(value)") {
+                        target = value
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(target == value ? Color("AccentGold").opacity(0.2) : Color(.secondarySystemGroupedBackground))
+                    .foregroundColor(target == value ? Color("AccentGold") : .secondary)
+                    .cornerRadius(8)
+                }
+            }
+
+            Button {
+                sessionCount += 1
+                totalCount += 1
+                if sessionCount == target {
+                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                } else {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(Color("AccentGold").opacity(0.14))
+                        .frame(width: 220, height: 220)
+                    Circle()
+                        .stroke(Color("AccentGold"), lineWidth: 5)
+                        .frame(width: 204, height: 204)
+                    VStack(spacing: 8) {
+                        Text("\(sessionCount)")
+                            .font(.system(size: 62, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundColor(Color("AccentGold"))
+                        Text(selectedPhrase)
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                        Text("من \(target)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Text("المجموع الكلي: \(totalCount)")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+
+            Button("تصفير الجلسة") {
+                sessionCount = 0
+            }
+            .font(.subheadline)
+            .foregroundColor(.secondary)
+        }
+        .padding(.vertical)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("المسبحة الحرّة")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct AdhkarView: View {
     var body: some View {
         List {
-            ForEach(AdhkarCategory.all) { category in
+            Section {
                 NavigationLink {
-                    AdhkarDetailView(category: category)
+                    FreeTasbihView()
                 } label: {
                     HStack(spacing: 14) {
-                        Image(systemName: category.icon == "hands.sparkles" ? "sparkles" : category.icon)
-                            .font(.title3)
-                            .frame(width: 36, height: 36)
-                            .background(Color("AccentGold").opacity(0.14))
-                            .foregroundColor(Color("AccentGold"))
+                        Image(systemName: "circle.dotted")
+                            .font(.title2)
+                            .frame(width: 38, height: 38)
+                            .background(Color("AccentGold"))
+                            .foregroundColor(.white)
                             .cornerRadius(10)
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(category.title)
+                            Text("المسبحة الحرّة")
                                 .font(.headline)
-                            Text("\(category.subtitle) • \(category.items.count) أذكار")
+                            Text("عدّاد تسبيح واستغفار مفتوح مع حفظ المجموع")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                     }
                     .padding(.vertical, 6)
+                }
+            }
+
+            Section(header: Text("الأذكار اليومية")) {
+                ForEach(AdhkarCategory.all) { category in
+                    NavigationLink {
+                        AdhkarDetailView(category: category)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: category.icon)
+                                .font(.title3)
+                                .frame(width: 36, height: 36)
+                                .background(Color("AccentGold").opacity(0.14))
+                                .foregroundColor(Color("AccentGold"))
+                                .cornerRadius(10)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(category.title)
+                                    .font(.headline)
+                                Text("\(category.subtitle) • \(category.items.count) أذكار")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
                 }
             }
         }
@@ -1314,6 +1702,22 @@ struct AdhkarDetailView: View {
     let category: AdhkarCategory
     @State private var counts: [String: Int] = [:]
 
+    private var storageKey: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return "hakeem.adhkar.\(category.id).\(f.string(from: Date()))"
+    }
+
+    private func loadCounts() {
+        if let saved = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: Int] {
+            counts = saved
+        }
+    }
+
+    private func saveCounts() {
+        UserDefaults.standard.set(counts, forKey: storageKey)
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
@@ -1324,6 +1728,7 @@ struct AdhkarDetailView: View {
                     Button {
                         if current < item.targetCount {
                             counts[item.id] = current + 1
+                            saveCounts()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         }
                     } label: {
@@ -1345,9 +1750,7 @@ struct AdhkarDetailView: View {
                                 Spacer()
 
                                 HStack(spacing: 6) {
-                                    if done {
-                                        Image(systemName: "checkmark.circle.fill")
-                                    }
+                                    if done { Image(systemName: "checkmark.circle.fill") }
                                     Text("\(current) / \(item.targetCount)")
                                         .font(.subheadline.weight(.bold).monospacedDigit())
                                 }
@@ -1373,8 +1776,68 @@ struct AdhkarDetailView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("إعادة") {
                     counts = [:]
+                    saveCounts()
                 }
             }
+        }
+        .onAppear {
+            loadCounts()
+        }
+    }
+}
+
+// MARK: - Unified Settings & Notifications Hub
+
+struct EnhancedSettingsHubView: View {
+    @AppStorage("hakeem.reminders.morning") private var morningReminder = false
+    @AppStorage("hakeem.reminders.evening") private var eveningReminder = false
+    @AppStorage("hakeem.reminders.khatmah") private var khatmahReminder = false
+    @State private var testSentAlert = false
+
+    var body: some View {
+        List {
+            Section(header: Text("التذكيرات والإشعارات الذكية")) {
+                Toggle(isOn: $morningReminder) {
+                    Label("تذكير أذكار الصباح (6:00 ص)", systemImage: "sunrise")
+                }
+                .tint(Color("AccentGold"))
+                .onChange(of: morningReminder) { _ in SmartReminderScheduler.syncAll() }
+
+                Toggle(isOn: $eveningReminder) {
+                    Label("تذكير أذكار المساء (4:30 م)", systemImage: "sunset")
+                }
+                .tint(Color("AccentGold"))
+                .onChange(of: eveningReminder) { _ in SmartReminderScheduler.syncAll() }
+
+                Toggle(isOn: $khatmahReminder) {
+                    Label("تذكير ورد الختمة (9:00 م)", systemImage: "book.closed")
+                }
+                .tint(Color("AccentGold"))
+                .onChange(of: khatmahReminder) { _ in SmartReminderScheduler.syncAll() }
+
+                Button {
+                    SmartReminderScheduler.sendTestNotification(withAdhan: true)
+                    testSentAlert = true
+                } label: {
+                    Label("إرسال إشعار تجريبي بعد 5 ثوانٍ", systemImage: "bell.badge.fill")
+                        .foregroundColor(Color("AccentGold"))
+                }
+            }
+
+            Section(header: Text("إعدادات التطبيق")) {
+                NavigationLink {
+                    SettingsView()
+                } label: {
+                    Label("المظهر وتخصيص القراءة", systemImage: "paintbrush")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("الإعدادات")
+        .alert("تمت الجدولة", isPresented: $testSentAlert) {
+            Button("حسناً", role: .cancel) {}
+        } message: {
+            Text("اقفل الشاشة أو اخرج من التطبيق الآن؛ سيصلك إشعار تجريبي بعد 5 ثوانٍ.")
         }
     }
 }
